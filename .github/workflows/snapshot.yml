@@ -1,0 +1,65 @@
+name: PR Snapshot
+
+on:
+  pull_request:
+    branches: ["main"]
+    types: [labeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: github.event.label.name == 'snapshot' && github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/validate.yml
+    permissions:
+      contents: read
+
+  version:
+    needs: validate
+    uses: ./.github/workflows/version.yml
+    with:
+      pr-number: ${{ github.event.pull_request.number }}
+    permissions:
+      contents: read
+
+  image:
+    needs: [validate, version]
+    uses: ./.github/workflows/image.yml
+    with:
+      push: true
+      ref: ${{ github.event.pull_request.head.sha }}
+      version: ${{ needs.version.outputs.snapshot_version }}
+    permissions:
+      contents: read
+      packages: write
+
+  snapshot:
+    name: Publish Snapshot
+    needs: [version, image]
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+      attestations: write
+      id-token: write
+      pull-requests: write
+    steps:
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish multi-arch snapshot
+        uses: hononeko/actions/publish-image@v1
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/lldap-pocketid-sync
+          tags: |
+            ${{ needs.version.outputs.snapshot_tag }}
+            pr-${{ github.event.pull_request.number }}
+          expected-digests: "2"
+          title: Snapshot
+          comment-on-pr: ${{ github.event.pull_request.number }}
+          comment-note: For testing only, never for the gitops repository. Deleted when this pull request closes.
